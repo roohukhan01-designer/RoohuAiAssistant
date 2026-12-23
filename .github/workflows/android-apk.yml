@@ -23,9 +23,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools
 
-      - name: Install Android 37 platform
-        run: sdkmanager "platforms;android-37" "platform-tools"
+      - name: Install Android SDK platform 37
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
