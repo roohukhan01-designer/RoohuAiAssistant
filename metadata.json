@@ -1,0 +1,6 @@
+{
+  "name": "Roohu AI OS",
+  "description": "Local-first personal AI workspace with multi-provider chat, user-controlled memory, file analysis, voice, model routing, and approved workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

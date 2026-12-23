@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Roohu AI OS</string>
+    <string name="tagline">Your AI. Your devices. Your control.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_ai">AI</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_more">More</string>
+    <string name="module_model_hub">Model Hub</string>
+    <string name="module_automate">Automate</string>
+    <string name="module_connect">Connect</string>
+    <string name="module_workspace">Workspace</string>
+    <string name="module_settings">Settings</string>
+    <string name="cd_core_orb">Roohu AI Core status indicator</string>
+    <string name="cd_attach_file">Attach file or image</string>
+    <string name="cd_voice_input">Push to talk voice input</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_stop_voice">Stop spoken response</string>
+    <string name="cd_cancel_recording">Cancel recording</string>
+    <string name="cd_new_chat">Start new conversation</string>
+    <string name="cd_history">Conversation history</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_delete">Delete item</string>
+    <string name="cd_edit">Edit item</string>
+    <string name="cd_save_memory">Save as memory</string>
+    <string name="tile_roohu_label">Ask Roohu</string>
+    <string name="cd_live_voice">Open Roohu Live Voice</string>
+</resources>
