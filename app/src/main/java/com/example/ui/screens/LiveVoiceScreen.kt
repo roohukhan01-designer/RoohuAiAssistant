@@ -56,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -77,6 +78,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.core.DeviceActionResult
 import com.example.core.UserPreferences
+import com.example.service.RoohuWakeService
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
@@ -105,6 +107,7 @@ fun LiveVoiceScreen(
     voiceProfileLabel: String,
     lastUserTranscript: String,
     lastAssistantReply: String,
+    aiError: String?,
     lastActionResult: DeviceActionResult?,
     onClose: () -> Unit,
     onOpenTextChat: () -> Unit,
@@ -169,12 +172,21 @@ fun LiveVoiceScreen(
         else wakePermLauncher.launch(perms.toTypedArray())
     }
 
+    // Pause background wake listener while Live Voice screen owns the microphone
+    DisposableEffect(Unit) {
+        RoohuWakeService.pauseForForeground()
+        onDispose {
+            RoohuWakeService.resumeAfterForeground()
+        }
+    }
+
     // Gentle auto-start prompt when opened fresh (not already speaking/thinking)
     LaunchedEffect(Unit) {
         val hasMic = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (hasMic && !isListening && !isSpeaking && !isThinking && lastUserTranscript.isBlank()) {
+            kotlinx.coroutines.delay(250L)
             onStartListening()
         }
     }
@@ -376,14 +388,18 @@ fun LiveVoiceScreen(
                 }
             }
 
-            // Live Transcript + Roohu Reply
+            // Live Transcript + Roohu Reply / AI Error
             val livePartial = (voiceInputState as? VoiceInputState.Partial)?.text
             val displayedUser = livePartial?.takeIf { it.isNotBlank() } ?: lastUserTranscript
-            if (displayedUser.isNotBlank() || lastAssistantReply.isNotBlank()) {
+            if (displayedUser.isNotBlank() || lastAssistantReply.isNotBlank() || !aiError.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (!aiError.isNullOrBlank() && lastAssistantReply.isBlank()) StatusError.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp)
@@ -407,6 +423,14 @@ fun LiveVoiceScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (!aiError.isNullOrBlank()) {
+                            Text(
+                                text = aiError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusError,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

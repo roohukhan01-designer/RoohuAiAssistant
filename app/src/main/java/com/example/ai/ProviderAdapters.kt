@@ -1,8 +1,12 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.core.SecureCredentialVault
+import com.example.core.configureAppCheck
+import com.example.core.ensureFirebaseInitialized
+import com.example.core.lastFirebaseInitError
 import com.example.data.AiProviderEntity
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -66,7 +70,10 @@ data class ConnectionTestResult(
     val message: String
 )
 
-class ModelRouter(private val vault: SecureCredentialVault) {
+class ModelRouter(
+    private val context: Context,
+    private val vault: SecureCredentialVault
+) {
 
     // Zero body/header logging to prevent accidental credential exposure.
     private val httpClient: OkHttpClient by lazy {
@@ -96,15 +103,23 @@ class ModelRouter(private val vault: SecureCredentialVault) {
         modelName: String,
         level: ThinkingLevel,
         systemPrompt: String
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        systemInstruction = content { text(systemPrompt) },
-        generationConfig = generationConfig {
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
+    ): GenerativeModel {
+        val app = ensureFirebaseInitialized(context) ?: run {
+            val detail = lastFirebaseInitError ?: "Missing google-services config in this APK."
+            throw IllegalStateException("Cloud AI isn't initialized on this build ($detail). Re-install the latest APK or configure a BYOK provider in Model Hub.")
         }
-    )
+        // Ensure App Check is installed even if a background service or process restart invoked ModelRouter first.
+        configureAppCheck(context, null)
+        return Firebase.ai(app = app).generativeModel(
+            modelName = modelName,
+            systemInstruction = content { text(systemPrompt) },
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+    }
 
     private suspend fun <T> runGeminiWithFallback(
         preferredModel: String,

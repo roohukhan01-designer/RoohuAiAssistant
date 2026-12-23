@@ -44,16 +44,18 @@ class RoohuWakeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var isActive = false
+    private var isPaused = false
     private var restartDelayMs = 600L
 
     private val restartRunnable = Runnable {
-        if (isActive) startListeningCycle()
+        if (isActive && !isPaused) startListeningCycle()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
     }
 
@@ -82,14 +84,42 @@ class RoohuWakeService : Service() {
 
         if (!isActive) {
             isActive = true
+            isPaused = false
+            activeInstance = this
             _isRunning.value = true
-            handler.post { startListeningCycle() }
+            handler.post { if (!isPaused) startListeningCycle() }
         }
         return START_STICKY
     }
 
-    private fun startListeningCycle() {
+    private fun pauseRecognizerInternal() {
+        isPaused = true
+        handler.removeCallbacks(restartRunnable)
+        handler.post {
+            runCatching { recognizer?.cancel() }
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+            updateNotification("Paused while Roohu Live is using the mic")
+        }
+    }
+
+    private fun resumeRecognizerInternal() {
+        if (!isActive || !isPaused) return
+        isPaused = false
+        updateNotification("Listening for \"Roohu\"…")
+        scheduleRestart(650L)
+    }
+
+    private fun updateNotification(statusText: String) {
         if (!isActive) return
+        runCatching {
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr.notify(NOTIFICATION_ID, buildNotification(statusText))
+        }
+    }
+
+    private fun startListeningCycle() {
+        if (!isActive || isPaused) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Log.w(TAG, "SpeechRecognizer unavailable on this device")
             stopWakeService()
@@ -163,6 +193,9 @@ class RoohuWakeService : Service() {
         val trailingCommand = FastCommandParser.stripWakeWord(hit)
         Log.d(TAG, "Wake word detected! command='$trailingCommand'")
 
+        // Release mic immediately so LiveVoiceScreen never hits ERROR_RECOGNIZER_BUSY (8)
+        pauseRecognizerInternal()
+
         val launch = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(EXTRA_OPEN_LIVE_VOICE, true)
@@ -174,18 +207,21 @@ class RoohuWakeService : Service() {
             startActivity(launch)
         } catch (e: Exception) {
             Log.e(TAG, "Could not launch MainActivity from wake word", e)
+            resumeRecognizerInternal()
         }
     }
 
     private fun scheduleRestart(delayMs: Long) {
         handler.removeCallbacks(restartRunnable)
-        if (isActive) {
+        if (isActive && !isPaused) {
             handler.postDelayed(restartRunnable, delayMs)
         }
     }
 
     private fun stopWakeService() {
         isActive = false
+        isPaused = false
+        if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         handler.removeCallbacksAndMessages(null)
         runCatching { recognizer?.cancel() }
@@ -197,6 +233,8 @@ class RoohuWakeService : Service() {
 
     override fun onDestroy() {
         isActive = false
+        isPaused = false
+        if (activeInstance === this) activeInstance = null
         _isRunning.value = false
         handler.removeCallbacksAndMessages(null)
         runCatching { recognizer?.destroy() }
@@ -250,8 +288,22 @@ class RoohuWakeService : Service() {
     }
 
     companion object {
+        @Volatile
+        private var activeInstance: RoohuWakeService? = null
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        fun pauseForForeground(): Boolean {
+            val svc = activeInstance ?: return false
+            val wasListening = svc.isActive && !svc.isPaused
+            svc.pauseRecognizerInternal()
+            return wasListening
+        }
+
+        fun resumeAfterForeground() {
+            activeInstance?.resumeRecognizerInternal()
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, RoohuWakeService::class.java)

@@ -5,12 +5,15 @@ import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.example.service.RoohuWakeService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,7 +59,9 @@ class VoiceManager(context: Context) {
     private val _voiceProfileLabel = MutableStateFlow("Warm Multilingual")
     val voiceProfileLabel: StateFlow<String> = _voiceProfileLabel.asStateFlow()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var onFinalTranscript: ((String) -> Unit)? = null
+    private var busyRetryUsed = false
 
     val isRecognitionAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(appContext)
@@ -185,6 +190,11 @@ class VoiceManager(context: Context) {
     }
 
     fun startListening(onResult: (String) -> Unit) {
+        busyRetryUsed = false
+        startListeningInternal(onResult)
+    }
+
+    private fun startListeningInternal(onResult: (String) -> Unit) {
         if (!isRecognitionAvailable) {
             _inputState.value = VoiceInputState.Error(
                 "Speech recognition service is unavailable on this device. Text chat still works."
@@ -194,91 +204,121 @@ class VoiceManager(context: Context) {
         stopSpeaking()
         onFinalTranscript = onResult
 
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        _inputState.value = VoiceInputState.Listening
-                    }
+        // Always free the background wake service's SpeechRecognizer first to prevent ERROR_RECOGNIZER_BUSY (8)
+        val pausedWake = RoohuWakeService.pauseForForeground()
+        mainHandler.removeCallbacksAndMessages(null)
+        _inputState.value = VoiceInputState.Listening
 
-                    override fun onBeginningOfSpeech() {}
-
-                    override fun onRmsChanged(rmsdB: Float) {
-                        // Normalize typical -2..10 dB range into 0f..1f for fluid Canvas waveforms
-                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        _rmsLevel.value = normalized
-                    }
-
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        _rmsLevel.value = 0f
-                    }
-
-                    override fun onError(error: Int) {
-                        _rmsLevel.value = 0f
-                        val msg = when (error) {
-                            SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                                "Microphone permission required for voice input."
-                            SpeechRecognizer.ERROR_NO_MATCH ->
-                                "Didn't catch that — tap mic and try again!"
-                            SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                                "Speech recognition network unavailable."
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                                "Listening paused. Tap mic whenever you're ready."
-                            else -> "Voice input stopped (code $error)."
+        val startBlock = {
+            try {
+                runCatching { speechRecognizer?.cancel() }
+                runCatching { speechRecognizer?.destroy() }
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+                    setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {
+                            _inputState.value = VoiceInputState.Listening
                         }
-                        _inputState.value = VoiceInputState.Error(msg)
-                    }
 
-                    override fun onResults(results: Bundle?) {
-                        _rmsLevel.value = 0f
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val text = matches?.firstOrNull()?.trim().orEmpty()
-                        _inputState.value = VoiceInputState.Idle
-                        if (text.isNotEmpty()) {
-                            onFinalTranscript?.invoke(text)
+                        override fun onBeginningOfSpeech() {}
+
+                        override fun onRmsChanged(rmsdB: Float) {
+                            // Normalize typical -2..10 dB range into 0f..1f for fluid Canvas waveforms
+                            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                            _rmsLevel.value = normalized
                         }
-                    }
 
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val partial = partialResults
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
-                        if (partial.isNotEmpty()) {
-                            _inputState.value = VoiceInputState.Partial(partial)
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {
+                            _rmsLevel.value = 0f
                         }
-                    }
 
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
+                        override fun onError(error: Int) {
+                            _rmsLevel.value = 0f
+                            // Auto-retry once if Android was still tearing down the wake service recognizer
+                            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !busyRetryUsed) {
+                                busyRetryUsed = true
+                                RoohuWakeService.pauseForForeground()
+                                mainHandler.postDelayed({
+                                    val cb = onFinalTranscript ?: return@postDelayed
+                                    startListeningInternal(cb)
+                                }, 450L)
+                                return
+                            }
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error — check mic access."
+                                SpeechRecognizer.ERROR_CLIENT -> "Voice session interrupted. Tap mic to try again."
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                    "Microphone permission required for voice input."
+                                SpeechRecognizer.ERROR_NO_MATCH ->
+                                    "Didn't catch that — tap mic and try again!"
+                                SpeechRecognizer.ERROR_NETWORK,
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                    "Speech recognition network unavailable."
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                                    "Microphone is busy right now — wait a moment and tap mic."
+                                SpeechRecognizer.ERROR_SERVER ->
+                                    "Speech service had a hiccup. Tap mic to retry."
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                    "Listening paused. Tap mic whenever you're ready."
+                                else -> "Voice paused — tap mic to talk again."
+                            }
+                            _inputState.value = VoiceInputState.Error(msg)
+                        }
 
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                        override fun onResults(results: Bundle?) {
+                            _rmsLevel.value = 0f
+                            busyRetryUsed = false
+                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            val text = matches?.firstOrNull()?.trim().orEmpty()
+                            _inputState.value = VoiceInputState.Idle
+                            if (text.isNotEmpty()) {
+                                onFinalTranscript?.invoke(text)
+                            }
+                        }
+
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val partial = partialResults
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                            if (partial.isNotEmpty()) {
+                                _inputState.value = VoiceInputState.Partial(partial)
+                            }
+                        }
+
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                }
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLocaleTag())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recognitionLocaleTag())
+                }
+                speechRecognizer?.startListening(intent)
+            } catch (e: Exception) {
+                _rmsLevel.value = 0f
+                _inputState.value = VoiceInputState.Error(
+                    e.localizedMessage ?: "Unable to start microphone input."
                 )
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognitionLocaleTag())
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recognitionLocaleTag())
             }
-            _inputState.value = VoiceInputState.Listening
-            speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
-            _rmsLevel.value = 0f
-            _inputState.value = VoiceInputState.Error(
-                e.localizedMessage ?: "Unable to start microphone input."
-            )
+        }
+
+        if (pausedWake) {
+            mainHandler.postDelayed({ startBlock() }, 280L)
+        } else {
+            startBlock()
         }
     }
 
     fun stopListening() {
         _rmsLevel.value = 0f
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             speechRecognizer?.stopListening()
         } catch (_: Exception) {
@@ -288,6 +328,7 @@ class VoiceManager(context: Context) {
 
     fun cancelListening() {
         _rmsLevel.value = 0f
+        mainHandler.removeCallbacksAndMessages(null)
         onFinalTranscript = null
         try {
             speechRecognizer?.cancel()

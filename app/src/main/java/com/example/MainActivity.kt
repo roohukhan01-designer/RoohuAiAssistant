@@ -1,8 +1,10 @@
 package com.example
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -112,10 +114,22 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
         handleIncomingVoiceIntent(intent)
 
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         setContent {
             val viewModel: RoohuViewModel = viewModel()
             val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+
+            LaunchedEffect(preferences.darkTheme) {
+                val style = if (preferences.darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
 
             RoohuTheme(darkTheme = preferences.darkTheme) {
                 RoohuAppShell(
@@ -418,6 +432,7 @@ private fun RoohuAppShell(
                             voiceProfileLabel = voiceProfileLabel,
                             lastUserTranscript = liveUserTranscript,
                             lastAssistantReply = liveAssistantReply,
+                            aiError = chatError,
                             lastActionResult = lastActionResult,
                             onClose = {
                                 viewModel.voiceManager.cancelListening()

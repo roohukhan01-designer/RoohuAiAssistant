@@ -85,7 +85,7 @@ class RoohuViewModel(application: Application) : AndroidViewModel(application) {
     val repository = RoohuRepository(db)
     val vault = SecureCredentialVault(application)
     val preferencesStore = PreferencesStore(application)
-    private val modelRouter = ModelRouter(vault)
+    private val modelRouter = ModelRouter(application, vault)
     val voiceManager = VoiceManager(application)
     val deviceActionController = DeviceActionController(application)
 
@@ -482,6 +482,7 @@ class RoohuViewModel(application: Application) : AndroidViewModel(application) {
         _chatError.value = null
         _pendingAttachment.value = null
         _liveUserTranscript.value = effectivePrompt
+        _liveAssistantReply.value = ""
         voiceManager.stopSpeaking()
 
         val prefs = preferences.value
